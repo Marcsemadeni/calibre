@@ -1,0 +1,122 @@
+#!/usr/bin/env python
+# vim:fileencoding=utf-8
+from calibre.web.feeds.news import BasicNewsRecipe, classes
+
+
+class AmericanRifleman(BasicNewsRecipe):
+    title = 'American Rifleman'
+    __author__ = 'Ben Hyer'
+    description = (
+        "The NRA's official journal: articles, news and reviews on the latest guns, gear and ammunition."
+    )
+    language = 'en'
+    publisher = 'National Rifle Association'
+    category = 'news, firearms, guns, shooting'
+    oldest_article = 14  # days
+    max_articles_per_feed = 50
+    no_stylesheets = True
+    remove_javascript = True
+    use_embedded_content = False
+    encoding = 'utf-8'
+    ignore_duplicate_articles = {'url'}
+    masthead_url = 'https://www.americanrifleman.org/assets/images/nra-logo.jpg'
+
+    # Shrink images: the site serves very large ones
+    compress_news_images = True
+    scale_news_images = (800, 1000)
+
+    # Remove the site's fixed sizes/inline styles so images and text reflow
+    remove_attributes = ['style', 'width', 'height', 'align', 'border']
+
+    feeds = [
+        ('American Rifleman', 'https://www.americanrifleman.org/rss'),
+    ]
+
+    # The title lives in an <h1> above <article>, the byline/date and body inside it.
+    keep_only_tags = [
+        dict(name='h1'),
+        dict(name='article', attrs={'class': 'article-content'}),
+    ]
+
+    remove_tags = [
+        dict(name=['script', 'style', 'noscript', 'form', 'iframe', 'button']),
+        classes(
+            'article-sharing donate-container tag sidebar-ad sidebar-most-popular-img-desktop '
+            'sidebar-most-popular-img-mobile d-print-none video-ad-container'
+        ),
+    ]
+
+    extra_css = '''
+        .calibre_navbar { display: none; }
+        h1 { font-size: 1.5em; line-height: 1.2; margin: 0 0 0.3em 0; }
+        ul, li { list-style: none; margin: 0; padding: 0; display: inline; }
+        .article-attribution { font-size: 0.8em; color: gray; margin: 0 0 1.2em 0; }
+        p { margin: 0 0 0.9em 0; text-indent: 0; text-align: left; line-height: 1.35; }
+        img { max-width: 100%; height: auto; display: block; margin: 0.8em auto 0.2em auto; }
+        figure { margin: 0.8em 0; padding: 0; }
+        figcaption, .photographer { font-size: 0.75em; font-style: italic; color: gray; text-align: center; margin: 0 0 1em 0; }
+        a { color: inherit; text-decoration: underline; }
+        h2, h3, h4 { font-size: 1.15em; margin: 1.2em 0 0.4em 0; }
+    '''
+
+    def _split_paragraphs(self, soup):
+        # The site often puts a whole article in one <p> separated by <br><br>.
+        # Turn each double-<br> into a real paragraph break.
+        for p in soup.findAll('p'):
+            if not p.find('br', recursive=False):
+                continue
+            groups = [[]]
+            pending_br = 0
+            held = []  # whitespace seen while counting <br>s
+            for child in list(p.contents):
+                if getattr(child, 'name', None) == 'br':
+                    pending_br += 1
+                    continue
+                if isinstance(child, str) and not child.strip() and pending_br:
+                    held.append(child)
+                    continue
+                if pending_br >= 2:
+                    groups.append([])
+                elif pending_br == 1:
+                    groups[-1].append(soup.new_tag('br'))
+                pending_br = 0
+                held = []
+                groups[-1].append(child.extract() if hasattr(child, 'extract') else child)
+            groups = [g for g in groups if any(
+                (getattr(c, 'name', None) is not None) or str(c).strip() for c in g)]
+            if len(groups) <= 1:
+                continue
+            anchor = p
+            for g in groups:
+                np = soup.new_tag('p')
+                for c in g:
+                    np.append(c)
+                anchor.insert_after(np)
+                anchor = np
+            p.extract()
+
+    def preprocess_html(self, soup):
+        # Images are lazy-loaded: src is a placeholder, the real URL is in data-src
+        for img in soup.findAll('img'):
+            if img.get('data-src'):
+                src = img['data-src']
+                if src.startswith('/'):
+                    src = 'https://www.americanrifleman.org' + src
+                img['src'] = src
+            for attr in ('data-src', 'class', 'width', 'height', 'style', 'srcset', 'sizes'):
+                img.attrs.pop(attr, None)
+        # Drop the "affiliate links" disclaimer and any related/"most popular" blocks
+        for div in soup.findAll('div', attrs={'style': True}):
+            if 'commission' in div.get_text():
+                div.extract()
+        for h in soup.findAll(['h2', 'h3', 'h4']):
+            if 'most popular' in h.get_text().lower() or 'related' in h.get_text().lower():
+                parent = h.find_parent('div', attrs={'class': 'row'})
+                (parent or h).extract()
+        # Unwrap the byline <ul> so it doesn't render as a bullet list
+        for ul in soup.findAll('ul', attrs={'class': 'comma-list'}):
+            ul.unwrap()
+        for li in soup.findAll('li', attrs={'class': 'article-author'}):
+            li.name = 'span'
+        self._split_paragraphs(soup)
+        return soup
